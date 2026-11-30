@@ -1,0 +1,143 @@
+
+name: Horror Video Renderer
+
+on:
+  repository_dispatch:
+    types: [render_video]
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3
+
+      - name: Render Horror Video
+        env:
+          PAYLOAD: ${{ toJson(github.event.client_payload) }}
+        run: |
+          python3 - <<'PY'
+          import os, json, subprocess, urllib.request
+          from pathlib import Path
+
+          data = json.loads(os.environ["PAYLOAD"])
+          images = data.get("image_urls", [])
+          voices = data.get("voice_urls", [])
+          music = data.get("music_url")
+          upload_url = data.get("upload_url")
+          fmt = data.get("format", "shorts")
+
+          if len(images) != 7:
+              raise Exception("Exactly 7 scene images are required")
+          if not voices or not music or not upload_url:
+              raise Exception("Voice, music and upload URL are required")
+
+          work = Path("render-work")
+          work.mkdir(exist_ok=True)
+
+          def download(url, path):
+              req = urllib.request.Request(url, headers={"User-Agent": "HorrorRenderer"})
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  path.write_bytes(r.read())
+
+          for i, url in enumerate(images):
+              download(url, work / f"image{i}.jpg")
+
+          for i, url in enumerate(voices):
+              download(url, work / f"voice{i}.mp3")
+
+          download(music, work / "music.wav")
+
+          voice_list = work / "voices.txt"
+          with voice_list.open("w") as f:
+              for i in range(len(voices)):
+                  f.write(f"file 'voice{i}.mp3'\n")
+
+          subprocess.run([
+              "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+              "-i", str(voice_list), "-c:a", "libmp3lame",
+              str(work / "voice.mp3")
+          ], cwd=work, check=True)
+
+          duration = float(subprocess.check_output([
+              "ffprobe", "-v", "error", "-show_entries",
+              "format=duration", "-of", "default=noprint_wrappers=1:nokey=1",
+              str(work / "voice.mp3")
+          ], text=True).strip())
+
+          if fmt == "long":
+              width, height = 1280, 720
+          else:
+              width, height = 720, 1280
+
+          segment_duration = duration / 7
+          segments = []
+
+          for i in range(7):
+              frames = max(1, int(segment_duration * 30))
+              output = work / f"scene{i}.mp4"
+              vf = (
+                  f"scale={width*2}:{height*2}:"
+                  "force_original_aspect_ratio=increase,"
+                  f"crop={width*2}:{height*2},"
+                  f"zoompan=z='min(zoom+0.0015,1.12)':"
+                  f"d={frames}:s={width}x{height}:fps=30,"
+                  "format=yuv420p"
+              )
+              subprocess.run([
+                  "ffmpeg", "-y", "-loop", "1",
+                  "-i", str(work / f"image{i}.jpg"),
+                  "-vf", vf, "-t", str(segment_duration),
+                  "-an", "-c:v", "libx264", "-preset", "ultrafast",
+                  "-pix_fmt", "yuv420p", str(output)
+              ], check=True)
+              segments.append(output)
+
+          concat_file = work / "scenes.txt"
+          with concat_file.open("w") as f:
+              for p in segments:
+                  f.write(f"file '{p.name}'\n")
+
+          video = work / "video.mp4"
+          subprocess.run([
+              "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+              "-i", str(concat_file), "-c", "copy", str(video)
+          ], cwd=work, check=True)
+
+          final = work / "final.mp4"
+          subprocess.run([
+              "ffmpeg", "-y", "-i", str(video),
+              "-i", str(work / "voice.mp3"),
+              "-stream_loop", "-1", "-i", str(work / "music.wav"),
+              "-filter_complex",
+              "[1:a]volume=1.0[v];[2:a]volume=0.12[m];"
+              "[v][m]amix=inputs=2:duration=first:dropout_transition=2[a]",
+              "-map", "0:v:0", "-map", "[a]",
+              "-c:v", "libx264", "-preset", "ultrafast",
+              "-c:a", "aac", "-b:a", "128k",
+              "-shortest", "-movflags", "+faststart",
+              str(final)
+          ], check=True)
+
+          req = urllib.request.Request(
+              upload_url,
+              data=final.read_bytes(),
+              headers={"Content-Type": "video/mp4"},
+              method="PUT"
+          )
+          with urllib.request.urlopen(req, timeout=300) as r:
+              if r.status not in (200, 201):
+                  raise Exception(f"Upload failed: {r.status}")
+
+          print("Video rendered and uploaded successfully.")
+          PY
