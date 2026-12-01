@@ -57,10 +57,10 @@ jobs:
               raise RuntimeError("Invalid voice count")
 
           headers = {
-    "Authorization": "Bearer " + secret,
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Accept": "*/*"
-}
+              "Authorization": "Bearer " + secret,
+              "User-Agent": "Horror-Video-Renderer/1.0 (+https://github.com/amitsingh8948126406-star/horror-video-renderer)",
+              "Accept": "*/*"
+          }
 
           def run(cmd):
               subprocess.run(cmd, check=True)
@@ -189,7 +189,7 @@ jobs:
               upload_headers = {
                   "Authorization": "Bearer " + secret,
                   "Content-Type": "video/mp4",
-                  "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                  "User-Agent": "Horror-Video-Renderer/1.0 (+https://github.com/amitsingh8948126406-star/horror-video-renderer)",
                   "Accept": "*/*"
               }
               request = urllib.request.Request(
