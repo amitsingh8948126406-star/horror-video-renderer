@@ -56,7 +56,11 @@ jobs:
           if not 1 <= voice_count <= 50:
               raise RuntimeError("Invalid voice count")
 
-          headers = {"Authorization": "Bearer " + secret}
+          headers = {
+    "Authorization": "Bearer " + secret,
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "*/*"
+}
 
           def run(cmd):
               subprocess.run(cmd, check=True)
@@ -184,7 +188,9 @@ jobs:
               upload_url = worker_url + "/render-upload/" + urllib.parse.quote(job_id, safe="")
               upload_headers = {
                   "Authorization": "Bearer " + secret,
-                  "Content-Type": "video/mp4"
+                  "Content-Type": "video/mp4",
+                  "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                  "Accept": "*/*"
               }
               request = urllib.request.Request(
                   upload_url, data=output_file.read_bytes(),
