@@ -1,48 +1,204 @@
-Skip to content
-amitsingh8948126406-star
-horror-video-renderer
-Repository navigation
-Code
-Issues
-Pull requests
-Actions
-Projects
-Wiki
-Security and quality
-Insights
-Settings
-All workflows
-Workflows
-Horror Video Renderer
+name: Horror Video Renderer
 
-Management
-Help us improve GitHub Actions
-Tell us how to make GitHub Actions work better for you with three quick questions.
-All workflows
-Showing runs from all workflows
-Filter workflow runs
-Search runs
-Workflow runs
-1 workflow run
-render_video
-failed:
-Horror Video Renderer
-#1:
-Repository dispatch
-triggered
-by
-amitsingh8948126406-star
-Today at 17:00
-28s
-Footer
-© 2026 GitHub, Inc.
-Footer navigation
-Terms
-Privacy
-Security
-Status
-Community
-Docs
-Contact
-Manage cookies
-Do not share my personal information
+on:
+  repository_dispatch:
+    types: [render_video]
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3
+
+      - name: Render Horror Video
+        env:
+          PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          RENDER_SHARED_SECRET: ${{ secrets.RENDER_SHARED_SECRET }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import json
+          import re
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          payload = json.loads(os.environ["PAYLOAD"])
+          secret = os.environ.get("RENDER_SHARED_SECRET", "")
+
+          job_id = str(payload.get("job_id", ""))
+          worker_url = str(payload.get("worker_url", "")).rstrip("/")
+          video_format = str(payload.get("format", "shorts")).lower()
+          voice_count = int(payload.get("voice_count", 0))
+
+          if not secret:
+              raise RuntimeError("RENDER_SHARED_SECRET GitHub secret missing")
+          if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", job_id):
+              raise RuntimeError("Invalid job ID")
+          if worker_url != "https://amitsingh-8052bot.amitsingh8948126406.workers.dev":
+              raise RuntimeError("Invalid Worker URL")
+          if video_format not in ("shorts", "long"):
+              raise RuntimeError("Invalid video format")
+          if not 1 <= voice_count <= 50:
+              raise RuntimeError("Invalid voice count")
+
+          headers = {"Authorization": "Bearer " + secret}
+
+          def run(cmd):
+              subprocess.run(cmd, check=True)
+
+          def download(filename, destination):
+              url = (
+                  worker_url + "/render-assets/"
+                  + urllib.parse.quote(job_id, safe="") + "/"
+                  + urllib.parse.quote(filename, safe="")
+              )
+              request = urllib.request.Request(url, headers=headers)
+              try:
+                  with urllib.request.urlopen(request, timeout=120) as response:
+                      data = response.read()
+              except urllib.error.HTTPError as error:
+                  body = error.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(
+                      f"Asset download failed: {filename}; HTTP {error.code}; "
+                      f"response: {body[:1000]}"
+                  ) from error
+              if not data:
+                  raise RuntimeError("Empty asset: " + filename)
+              Path(destination).write_bytes(data)
+              print(f"Downloaded {filename}: {len(data)} bytes")
+
+          with tempfile.TemporaryDirectory() as temp:
+              work = Path(temp)
+
+              print("Downloading scene images...")
+              for i in range(1, 8):
+                  filename = f"scene-{i:02d}.png"
+                  download(filename, work / filename)
+
+              print("Downloading voice files...")
+              for i in range(1, voice_count + 1):
+                  filename = f"voice-{i:02d}.mp3"
+                  download(filename, work / filename)
+
+              download("background-music.wav", work / "background-music.wav")
+
+              concat_file = work / "voices.txt"
+              with concat_file.open("w") as f:
+                  for i in range(1, voice_count + 1):
+                      f.write(f"file '{(work / f'voice-{i:02d}.mp3').as_posix()}'\n")
+
+              print("Joining Hindi narration...")
+              run([
+                  "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                  "-i", str(concat_file), "-c:a", "libmp3lame",
+                  "-q:a", "4", str(work / "narration.mp3")
+              ])
+
+              probe = subprocess.check_output([
+                  "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                  "-of", "default=noprint_wrappers=1:nokey=1",
+                  str(work / "narration.mp3")
+              ], text=True).strip()
+              total_duration = float(probe)
+              if total_duration <= 0:
+                  raise RuntimeError("Narration duration is invalid")
+
+              width, height = (720, 1280) if video_format == "shorts" else (1280, 720)
+              scene_duration = total_duration / 7
+              fps = 24
+              clips = []
+
+              print("Creating animated scene clips...")
+              for i in range(1, 8):
+                  image_file = work / f"scene-{i:02d}.png"
+                  clip_file = work / f"clip-{i:02d}.mp4"
+                  frames = max(1, round(scene_duration * fps))
+                  video_filter = (
+                      f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                      f"crop={width}:{height},"
+                      f"zoompan=z='min(zoom+0.0007,1.08)':"
+                      f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                      f"d={frames}:s={width}x{height}:fps={fps},"
+                      f"setsar=1,format=yuv420p"
+                  )
+                  run([
+                      "ffmpeg", "-y", "-loop", "1", "-i", str(image_file),
+                      "-t", str(scene_duration), "-vf", video_filter, "-an",
+                      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27",
+                      "-pix_fmt", "yuv420p", str(clip_file)
+                  ])
+                  clips.append(clip_file)
+
+              clip_list = work / "clips.txt"
+              with clip_list.open("w") as f:
+                  for clip in clips:
+                      f.write(f"file '{clip.as_posix()}'\n")
+
+              print("Joining video scenes...")
+              run([
+                  "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                  "-i", str(clip_list), "-c", "copy", str(work / "joined.mp4")
+              ])
+
+              print("Mixing narration and horror music...")
+              output_file = work / "final.mp4"
+              run([
+                  "ffmpeg", "-y",
+                  "-i", str(work / "joined.mp4"),
+                  "-i", str(work / "narration.mp3"),
+                  "-stream_loop", "-1", "-i", str(work / "background-music.wav"),
+                  "-filter_complex",
+                  "[1:a]volume=1.0[n];[2:a]volume=0.10[m];"
+                  "[n][m]amix=inputs=2:duration=first:dropout_transition=2[a]",
+                  "-map", "0:v:0", "-map", "[a]", "-t", str(total_duration),
+                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+                  "-maxrate", "1400k", "-bufsize", "2800k",
+                  "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
+                  "-movflags", "+faststart", str(output_file)
+              ])
+
+              size = output_file.stat().st_size
+              max_size = 45 * 1024 * 1024
+              if size > max_size:
+                  raise RuntimeError(
+                      f"Video is too large: {size / 1024 / 1024:.1f} MB. "
+                      "Telegram limit configured here is 45 MB."
+                  )
+              print(f"Video ready: {size / 1024 / 1024:.2f} MB")
+
+              upload_url = worker_url + "/render-upload/" + urllib.parse.quote(job_id, safe="")
+              upload_headers = {
+                  "Authorization": "Bearer " + secret,
+                  "Content-Type": "video/mp4"
+              }
+              request = urllib.request.Request(
+                  upload_url, data=output_file.read_bytes(),
+                  headers=upload_headers, method="POST"
+              )
+              print("Uploading final MP4 to Worker...")
+              try:
+                  with urllib.request.urlopen(request, timeout=300) as response:
+                      result = response.read().decode("utf-8", errors="replace")
+                      print("Worker upload response:", result)
+              except urllib.error.HTTPError as error:
+                  body = error.read().decode("utf-8", errors="replace")
+                  raise RuntimeError(
+                      f"Final video upload failed: HTTP {error.code}; response: {body[:1000]}"
+                  ) from error
+              print("Rendering and upload completed successfully.")
+          PY
