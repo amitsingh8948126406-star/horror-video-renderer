@@ -10,7 +10,7 @@ permissions:
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
@@ -122,6 +122,27 @@ jobs:
               if total_duration <= 0:
                   raise RuntimeError("Narration duration is invalid")
 
+              # Keep Shorts within 120 seconds without dropping story content.
+              if video_format == "shorts" and total_duration > 120:
+                  tempo = min(1.35, total_duration / 118.0)
+                  adjusted = work / "narration-adjusted.mp3"
+                  run([
+                      "ffmpeg", "-y", "-i", str(work / "narration.mp3"),
+                      "-filter:a", f"atempo={tempo:.5f}",
+                      "-c:a", "libmp3lame", "-q:a", "4", str(adjusted)
+                  ])
+                  (work / "narration.mp3").write_bytes(adjusted.read_bytes())
+                  probe = subprocess.check_output([
+                      "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                      "-of", "default=noprint_wrappers=1:nokey=1",
+                      str(work / "narration.mp3")
+                  ], text=True).strip()
+                  total_duration = float(probe)
+                  if total_duration > 120.5:
+                      raise RuntimeError(
+                          "Shorts narration exceeds 120 seconds after safe speed adjustment."
+                      )
+
               width, height = (720, 1280) if video_format == "shorts" else (1280, 720)
               scene_duration = total_duration / 7
               fps = 24
@@ -132,12 +153,23 @@ jobs:
                   image_file = work / f"scene-{i:02d}.png"
                   clip_file = work / f"clip-{i:02d}.mp4"
                   frames = max(1, round(scene_duration * fps))
+                  # Varied cinematic camera moves across scenes (not character animation).
+                  camera_moves = [
+                      ("min(zoom+0.00055,1.075)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+                      ("if(eq(on,0),1.075,max(zoom-0.00045,1.0))", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+                      ("min(zoom+0.00065,1.085)", "(iw-iw/zoom)*0.20", "ih/2-(ih/zoom/2)"),
+                      ("min(zoom+0.00065,1.085)", "(iw-iw/zoom)*0.80", "ih/2-(ih/zoom/2)"),
+                      ("min(zoom+0.00050,1.07)", "iw/2-(iw/zoom/2)", "(ih-ih/zoom)*0.25"),
+                      ("min(zoom+0.00050,1.07)", "iw/2-(iw/zoom/2)", "(ih-ih/zoom)*0.75"),
+                      ("min(zoom+0.0007,1.09)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)")
+                  ]
+                  zoom, x_expr, y_expr = camera_moves[i - 1]
                   video_filter = (
                       f"scale={width}:{height}:force_original_aspect_ratio=increase,"
                       f"crop={width}:{height},"
-                      f"zoompan=z='min(zoom+0.0007,1.08)':"
-                      f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                      f"zoompan=z='{zoom}':x='{x_expr}':y='{y_expr}':"
                       f"d={frames}:s={width}x{height}:fps={fps},"
+                      f"eq=contrast=1.06:saturation=0.88:brightness=-0.015,"
                       f"setsar=1,format=yuv420p"
                   )
                   run([
@@ -167,8 +199,11 @@ jobs:
                   "-i", str(work / "narration.mp3"),
                   "-stream_loop", "-1", "-i", str(work / "background-music.wav"),
                   "-filter_complex",
-                  "[1:a]volume=1.0[n];[2:a]volume=0.10[m];"
-                  "[n][m]amix=inputs=2:duration=first:dropout_transition=2[a]",
+                  "[1:a]aresample=48000,highpass=f=75,lowpass=f=12000,volume=1.0[n];"
+                  "[2:a]aresample=48000,volume=0.22[mb];"
+                  "[mb][n]sidechaincompress=threshold=0.025:ratio=8:attack=25:release=450[duck];"
+                  "[n][duck]amix=inputs=2:duration=first:dropout_transition=3,"
+                  "alimiter=limit=0.94[a]",
                   "-map", "0:v:0", "-map", "[a]", "-t", str(total_duration),
                   "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
                   "-maxrate", "1400k", "-bufsize", "2800k",
